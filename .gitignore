@@ -1,0 +1,6 @@
+.pio/
+sdcard/
+.DS_Store
+.vscode/
+anim/wichtel.webp
+*.FCBak

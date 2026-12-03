@@ -1,0 +1,451 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Lumpy's window</title>
+<style>
+  body { margin: 24px; background: #23262d; color: #e8e4dc; font: 15px/1.4 system-ui, sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 16px; margin: 28px 0 0; width: 100%; }
+  #clips { display: flex; flex-wrap: wrap; gap: 24px; }
+  figure { margin: 0; width: 268px; }
+  .win { position: relative; border: 14px solid #ece7dd; line-height: 0; cursor: pointer; }
+  .frame .win::before, .frame .win::after { content: ""; position: absolute; background: #ece7dd; }
+  .frame .win::before { left: 46.25%; width: 7.5%; top: 0; bottom: 0; }
+  .frame .win::after { top: 32.4%; height: 5.6%; left: 0; right: 0; }
+  figcaption b { display: block; margin-top: 8px; }
+  code { color: #c9b98f; }
+  select { font: inherit; }
+</style>
+<h1>Lumpy's window</h1>
+<div>Every scene as it plays on the screen, 10 frames per second. Click a scene to restart all of them.<br>
+  Weather <select id="kind"></select>
+  &nbsp; Time of day for the "any time" scenes <select id="part"><option>morning<option>day<option selected>evening</select>
+  &nbsp; <label><input type="checkbox" id="frame"> show the printed window bars</label></div>
+<div id="clips"></div>
+<script>
+// Gallery without parameters. tools/render.sh uses ?list for the clip list and ?render=weather/time/type/name for the frames.
+const q = new URLSearchParams(location.search);
+const TAU = Math.PI * 2, FLOOR = 300, S = 0.72;
+const KINDS = ['clear', 'cold', 'snow', 'rain', 'wind'], AWAKE = ['morning', 'day', 'evening'];
+const sm = (a, b, t) => { t = Math.min(1, Math.max(0, (t - a) / (b - a))); return t * t * (3 - 2 * t); };
+const pulse = (a, b, c, d, t) => sm(a, b, t) - sm(c, d, t);  // rises between a and b, falls between c and d
+const mix = (a, b, k) => a + (b - a) * k;
+const rnd = i => { const v = Math.sin(i * 127.1) * 43758.5453; return v - Math.floor(v); };
+
+// All shadows are drawn solid on their own layer and laid on the curtain in one go, so overlapping limbs do not get darker.
+const shadow = Object.assign(document.createElement('canvas'), {width: 240, height: 320});
+const g = shadow.getContext('2d');
+g.lineCap = g.lineJoin = 'round';
+g.fillStyle = g.strokeStyle = '#1a1512';
+let ctx;
+
+const dot = (x, y, rx, ry = rx) => { g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, TAU); g.fill(); };
+const line = (x0, y0, x1, y1, w) => { g.lineWidth = w; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke(); };
+
+// Two-part limb. Angles are measured from straight down, positive = forwards.
+function limb(x, y, a1, a2, len, w) {
+  const kx = x + Math.sin(a1) * len, ky = y + Math.cos(a1) * len;
+  const ex = kx + Math.sin(a2) * len, ey = ky + Math.cos(a2) * len;
+  g.lineWidth = w;
+  g.beginPath(); g.moveTo(x, y); g.lineTo(kx, ky); g.lineTo(ex, ey); g.stroke();
+  return [ex, ey];
+}
+
+// Poses. lean tips the body forwards around the hips; leg angles are relative to the room, arm angles to the body.
+const STAND = {legA: [0, 0], legB: [0, 0], armA: 0.15, armB: -0.15, head: 0, lean: 0, lift: 0};
+const SIT = {...STAND, legA: [1.45, 0.1], legB: [1.3, 0.25]};
+const SITBED = {...STAND, legA: [1.5, 1.5], legB: [1.5, 1.5]};
+const LYING = {...SITBED, lean: -1.5};
+const BED = [68, 298], STOOL = [182, 306];  // where Lumpy's origin is when he is in bed / on the stool
+const walk = (phase, amt) => {
+  const a = Math.sin(phase) * 0.55 * amt;
+  return {...STAND, legA: [a, a * 0.5], legB: [-a, -a * 0.5], armA: 0.15 - a * 0.8, armB: -0.15 + a * 0.8,
+          lean: 0.03 * amt, lift: Math.abs(Math.cos(phase)) * 3 * amt};
+};
+const blend = (p, r, k) => Object.fromEntries(Object.keys(STAND).map(n =>
+  [n, Array.isArray(p[n]) ? p[n].map((v, i) => mix(v, r[n][i], k)) : mix(p[n], r[n], k)]));
+
+// Position over time from [time, x] keys; the walk cycle and the facing follow from how fast x changes.
+function track(T, keys) {
+  let x = keys[0][1];
+  for (let i = 1; i < keys.length; i++) x = mix(x, keys[i][1], sm(keys[i - 1][0], keys[i][0], T));
+  return x;
+}
+function mover(T, keys, face = 1, stride = 0.16) {
+  const x = track(T, keys), v = (track(T + 0.05, keys) - track(T - 0.05, keys)) * 10;
+  return {x, dir: v > 3 ? 1 : v < -3 ? -1 : face, p: walk(x * stride, Math.min(1, Math.abs(v) / 25))};
+}
+
+// Lumpy: x, y = point between his feet when standing; dir 1 faces right, -1 left; prop(x, y, armAngle) draws something in his front hand.
+function lumpy(x, y, dir, p, prop, s = S) {
+  g.save();
+  g.translate(x, y - p.lift * s);
+  g.scale(s * dir, s);
+  g.translate(0, -44); g.rotate(p.lean); g.translate(0, 44);
+  for (const [hx, [thigh, shin]] of [[-8, p.legB], [8, p.legA]]) {
+    const [ex, ey] = limb(hx, -44, thigh + p.lean, shin + p.lean, 18, 14);
+    dot(ex + 6, ey + 3, 13, 8);  // boot
+  }
+  dot(0, -64, 24, 27);  // sweater
+  g.beginPath(); g.moveTo(-23, -56); g.lineTo(23, -56); g.lineTo(28, -36); g.lineTo(-28, -36); g.fill();  // skirt
+  for (const [sx, a] of [[-17, p.armB], [17, p.armA]]) {
+    const [ex, ey] = limb(sx, -78, a, a, 16, 11);
+    dot(ex, ey, 7.5);
+    if (sx > 0 && prop) prop(ex, ey, a);
+  }
+  g.translate(0, -86);
+  g.rotate(p.head);
+  dot(0, -28, 33);
+  for (const m of [-1, 1]) { g.beginPath(); g.moveTo(m * 26, -38); g.lineTo(m * 60, -44); g.lineTo(m * 28, -14); g.fill(); }  // ears
+  g.beginPath(); g.moveTo(-36, -36); g.bezierCurveTo(-36, -84, 24, -96, 44, -66);  // hat, tip flops forwards
+  g.quadraticCurveTo(54, -54, 52, -38); g.lineTo(42, -40); g.quadraticCurveTo(40, -52, 36, -36); g.fill();
+  dot(51, -33, 9);  // bobble
+  g.beginPath(); g.roundRect(-38, -46, 76, 14, 6); g.fill();  // hat band
+  g.restore();
+}
+
+function lampShade(c) { c.beginPath(); c.moveTo(130, 84); c.lineTo(162, 84); c.lineTo(154, 60); c.lineTo(138, 60); c.fill(); }
+function star(x, y, r) {
+  g.beginPath();
+  for (let i = 0; i < 10; i++) g.lineTo(x + Math.sin(i * TAU / 10) * (i % 2 ? r * 0.45 : r), y - Math.cos(i * TAU / 10) * (i % 2 ? r * 0.45 : r));
+  g.fill();
+}
+function gift(x, y, w, h) { g.fillRect(x, y, w, h); dot(x + w / 2 - 4, y - 3, 4, 3); dot(x + w / 2 + 4, y - 3, 4, 3); }
+
+function weather(T, kind) {
+  if (kind === 'snow' || kind === 'cold') {  // frost in the corners of the glass
+    for (const [cx, cy] of [[0, 0], [240, 0], [0, 320], [240, 320]]) {
+      const f = ctx.createRadialGradient(cx, cy, 0, cx, cy, 70);
+      f.addColorStop(0, 'rgba(255,255,255,0.55)');
+      f.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = f;
+      ctx.fillRect(cx - 70, cy - 70, 140, 140);
+    }
+  }
+  if (kind === 'snow') {
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    for (let i = 0; i < 45; i++) {  // speeds are multiples of 34 px/s so a 10 s loop closes
+      const y = (rnd(i + 50) * 340 + 34 * (1 + Math.floor(rnd(i) * 3)) * T) % 340 - 10;
+      ctx.beginPath(); ctx.arc(rnd(i + 100) * 240 + 7 * Math.sin(TAU * T / 10 * (1 + i % 3) + i), y, 1 + rnd(i + 150) * 1.8, 0, TAU); ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';  // snow on the sill
+    ctx.beginPath(); ctx.moveTo(0, 320);
+    for (let x = 0; x <= 240; x += 8) ctx.lineTo(x, 308 - 4 * Math.sin(x / 23) - 2.5 * Math.sin(x / 9 + 1));
+    ctx.lineTo(240, 320); ctx.fill();
+  }
+  if (kind === 'rain') {
+    ctx.strokeStyle = ctx.fillStyle = 'rgba(235,242,255,0.5)';
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 38; i++) {
+      const drop = i < 12;  // 12 drops crawl down the glass, the rest fall past it
+      const y = (rnd(i) * 340 + (drop ? 34 * (1 + i % 3) : 340 * (2 + i % 2)) * T) % 340 - 10;
+      const x = rnd(i + 40) * 240 + (drop ? 2 * Math.sin(y / 15 + i) : 0);
+      ctx.lineWidth = drop ? 2.5 : 1;
+      ctx.beginPath(); ctx.moveTo(x + (drop ? 0 : 2), y - 12); ctx.lineTo(x, y); ctx.stroke();
+      if (drop) { ctx.beginPath(); ctx.arc(x, y, 2.2, 0, TAU); ctx.fill(); }
+    }
+  }
+}
+
+// One frame. e = {part, kind}; actors() draws Lumpy and props on the shadow layer.
+// o: warm / day / fire override the light of the time of day, star: false hides the tree's star,
+//    wob shakes the curtain around wobX, gust shakes all of it, glow() draws lit things such as a candle flame.
+function scene(T, e, actors, o = {}) {
+  const base = {morning: [0.45, 0.4], day: [0, 0.85], evening: [1, 0], night: [0.06, 0]}[e.part];
+  const w = o.warm ?? base[0], d = o.day ?? base[1], n = Math.max(0, 1 - w - d);
+  const fire = o.fire ?? (e.part === 'night' ? 0.25 : 1);
+  const flick = 0.9 + 0.05 * Math.sin(TAU * 0.3 * T) + 0.03 * Math.sin(TAU * 0.7 * T + 1) + 0.02 * Math.sin(TAU * 1.3 * T + 2);
+  const glow = ctx.createRadialGradient(146, 72, 5, 146, 72, 260);
+  [[0, [70, 80, 105], [255, 246, 222], [245, 243, 232]], [0.4, [45, 52, 75], [240, 220, 185], [232, 230, 220]],
+   [1, [28, 32, 50], [185, 158, 122], [205, 203, 195]]].forEach(([at, night, warm, day]) =>
+    glow.addColorStop(at, `rgb(${night.map((v, i) => v * n + warm[i] * w * flick + day[i] * d)})`));
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, 240, 320);
+
+  g.clearRect(0, 0, 240, 320);
+  g.fillRect(0, 272, 94, 10); g.fillRect(90, 256, 5, 44); g.fillRect(2, 282, 4, 18); dot(14, 270, 13, 6);  // bed
+  g.fillRect(122, 262, 48, 5); g.fillRect(126, 267, 4, 33); g.fillRect(162, 267, 4, 33);  // table
+  g.fillRect(174, 278, 16, 4); g.fillRect(176, 282, 3, 18); g.fillRect(185, 282, 3, 18);  // stool
+  g.fillRect(196, 248, 40, 46); g.fillRect(199, 294, 4, 6); g.fillRect(229, 294, 4, 6); g.fillRect(222, 0, 9, 248);  // stove and pipe
+  g.fillRect(145.25, 0, 1.5, 60); lampShade(g);  // hanging lamp
+  if (e.part === 'evening') {  // Christmas tree
+    g.fillRect(101, 288, 6, 12);
+    for (const [top, half] of [[186, 13], [214, 19], [244, 25]]) { g.beginPath(); g.moveTo(104, top); g.lineTo(104 + half, top + 46); g.lineTo(104 - half, top + 46); g.fill(); }
+    if (o.star !== false) star(104, 182, 9);
+  }
+  if (e.part === 'day') { gift(96, 282, 22, 18); gift(100, 268, 16, 14); }  // pile of presents
+  if (actors) actors();
+  ctx.filter = 'blur(2px)';
+  ctx.globalAlpha = 0.5;
+  ctx.drawImage(shadow, 0, 0);
+  ctx.globalAlpha = w;
+  ctx.fillStyle = '#fff8e4';
+  lampShade(ctx);  // the lit lampshade glows through the curtain
+  ctx.globalAlpha = Math.min(1, fire) * (0.75 + 0.25 * Math.sin(TAU * 1.9 * T));
+  ctx.fillStyle = '#ff9a45';
+  ctx.fillRect(206, 268, 20, 14);  // fire in the stove
+  ctx.globalAlpha = 1;
+  if (o.glow) o.glow();
+  ctx.filter = 'none';
+
+  // curtain over everything: soft uneven folds, and fine grey stripes that bunch up in them
+  const lit = Math.min(1, w + d), gust = (o.gust || 0) + (e.kind === 'wind' ? 0.3 + 0.25 * Math.sin(TAU * T / 5) : 0);
+  for (let x = 0; x < 240; x++) {
+    const a = x * TAU / 46 + 0.5 * Math.sin(x * TAU / 120) + 0.15 * Math.sin(TAU * T / 10 + x / 30)
+            + gust * Math.sin(TAU * 1.3 * T + x / 25)
+            + (o.wob ? o.wob * 0.9 * Math.sin(T * 16 + x / 12) * Math.exp(-(((x - o.wobX) / 45) ** 2)) : 0);
+    const fold = 0.5 - 0.5 * Math.cos(a) + 0.25 * (0.5 - 0.5 * Math.cos(2.3 * a + 1));
+    const stripe = Math.floor((x + 4 * Math.sin(a)) / 3) % 2 ? 0.13 : 0;
+    ctx.fillStyle = `rgba(${mix(40, 95, lit)},${mix(38, 85, lit)},${mix(42, 80, lit)},${0.22 * fold + stripe})`;
+    ctx.fillRect(x, 0, 1, 320);
+  }
+  const top = ctx.createLinearGradient(0, 0, 0, 30);
+  top.addColorStop(0, 'rgba(70,55,45,0.5)');
+  top.addColorStop(1, 'rgba(70,55,45,0)');
+  ctx.fillStyle = top;
+  ctx.fillRect(0, 0, 240, 30);
+  weather(T, e.kind);
+}
+
+// Props for Lumpy's front hand.
+const spoon = (x, y) => { line(x, y, x + 8, y + 18, 3); dot(x + 9, y + 20, 4); };
+const along = (x, y, a, draw) => { g.save(); g.translate(x, y); g.rotate(-a); draw(); g.restore(); };  // local +y continues the arm
+const hammer = (x, y, a) => along(x, y, a, () => { line(0, 0, 0, 16, 3.5); g.fillRect(-9, 14, 18, 9); });
+const car = (x, y) => { g.fillRect(x - 6, y - 12, 20, 7); g.fillRect(x - 1, y - 18, 10, 6); dot(x - 2, y - 4, 3.5); dot(x + 10, y - 4, 3.5); };
+const pin = (x, y) => { g.fillRect(x - 4, y - 2, 24, 7); };
+const tray = (x, y) => { g.fillRect(x - 2, y - 2, 30, 4); for (let i = 0; i < 3; i++) dot(x + 5 + i * 9, y - 4, 3.5, 2.5); };
+const quill = (x, y) => { line(x, y + 6, x + 10, y - 18, 2); g.save(); g.translate(x + 12, y - 22); g.rotate(0.4); dot(0, 0, 4, 10); g.restore(); };
+const umbrella = (x, y) => { line(x, y, x, y - 62, 3); g.beginPath(); g.ellipse(x, y - 60, 46, 20, 0, Math.PI, TAU); g.fill(); };
+const closedUmbrella = (x, y, a) => along(x, y, a, () => line(0, -8, 0, 44, 6));
+const puffs = (x, y, T) => {  // steam
+  for (let i = 0; i < 3; i++) { const k = ((T * 0.3 + i / 3) % 1); g.globalAlpha = 0.45 * (1 - k); dot(x + 6 * Math.sin(T * 2 + i * 2), y - k * 70, 5 + k * 7); }
+  g.globalAlpha = 1;
+};
+const sprinkle = (x, y, T, n, spread, t0, t1) => {  // small things falling off Lumpy between t0 and t1
+  for (let i = 0; i < n; i++) { const age = T - mix(t0, t1, rnd(i + 7)); if (age > 0 && age < 0.9) dot(x + (rnd(i + 33) - 0.5) * spread, y + age * 130, 1.8); }
+};
+
+// The idle clips must loop without a jump: 10 s long, and everything in them repeats after 10 s.
+const CLIPS = [
+  {group: 'Always there', name: 'room', type: 'idle', parts: AWAKE, secs: 10, title: 'Empty room',
+   text: 'Plays most of the time: the room in morning, day or evening light, the stove fire flickers.',
+   draw: (T, e) => scene(T, e)},
+  {group: 'Always there', name: 'asleep', type: 'idle', parts: ['night'], secs: 10, title: 'Night',
+   text: 'From 21:00 to 06:30, screen dimmed: Lumpy asleep in bed, breathing.',
+   draw: (T, e) => scene(T, e, () => lumpy(...BED, 1, {...LYING, lift: 0.8 * Math.sin(TAU * T / 5)}))},
+
+  {group: 'Morning, 06:30 to 09:00', name: 'wake', type: 'event', parts: ['morning'], secs: 12, title: 'Waking up',
+   text: 'Lumpy sits up in bed, stretches, hops out and lights the stove.',
+   draw: (T, e) => {
+     const up = sm(2, 3.2, T), off = sm(6, 6.8, T), stretch = pulse(3.4, 3.9, 4.8, 5.3, T), lit = sm(8.8, 9.6, T);
+     const m = mover(T, [[6.8, 100], [8.6, 176]]);
+     const p = blend(blend(LYING, SITBED, up), m.p, off);
+     p.armA = mix(mix(p.armA, 2.8, stretch), 1.2, lit); p.armB = mix(p.armB, -2.8, stretch);
+     p.head = -0.25 * stretch;
+     p.lift += 0.8 * Math.sin(TAU * T / 5) * (1 - up) + 10 * Math.sin(Math.PI * off);
+     scene(T, e, () => lumpy(mix(BED[0], m.x, off), mix(BED[1], FLOOR, off), 1, p),
+           {warm: 0.45 * lit, day: 0.1 + 0.3 * sm(0, 10, T), fire: 0.15 + 0.85 * lit});
+   }},
+  {group: 'Morning, 06:30 to 09:00', name: 'breakfast', type: 'event', parts: ['morning'], secs: 12, title: 'Breakfast',
+   text: 'He stirs a steaming pot on the stove and tastes from the spoon.',
+   draw: (T, e) => {
+     const m = mover(T, [[0.3, -40], [3, 176]]), stir = sm(3, 3.4, T), taste = pulse(7.4, 7.9, 8.7, 9.2, T);
+     m.p.armA = mix(mix(m.p.armA, 1.25 + 0.2 * Math.sin(T * 6), stir), 2.5, taste);
+     m.p.head = -0.15 * taste;
+     scene(T, e, () => { g.fillRect(202, 236, 22, 12); g.fillRect(198, 238, 30, 3); puffs(213, 230, T); lumpy(m.x, FLOOR, 1, m.p, stir > 0.5 && spoon); });
+   }},
+  {group: 'Morning, 06:30 to 09:00', name: 'wash', type: 'event', parts: ['morning'], secs: 10, title: 'Washing',
+   text: 'He splashes his face at a bowl on the table and shakes himself dry.',
+   draw: (T, e) => {
+     const m = mover(T, [[0.3, -40], [2, 108], [8.4, 108], [10, -50]]), wash = pulse(2.2, 2.6, 5.6, 6, T), shake = pulse(6.2, 6.4, 7.8, 8.1, T);
+     m.p.lean += wash * (0.45 + 0.12 * Math.sin(T * 9)) + 0.06 * shake * Math.sin(T * 22);
+     m.p.armA = mix(m.p.armA, 2.2, wash); m.p.armB = mix(m.p.armB, 2, wash);
+     m.p.head = 0.3 * shake * Math.sin(T * 22);
+     scene(T, e, () => {
+       g.beginPath(); g.ellipse(142, 253, 14, 9, 0, 0, Math.PI); g.fill();
+       if (shake > 0.3) for (let i = 0; i < 9; i++) { const r = (T * 70 + i * 11) % 38; dot(m.x + Math.cos(i * 0.7 + 3.4) * (24 + r), 218 + Math.sin(i * 0.7 + 3.4) * (24 + r), 1.6); }
+       lumpy(m.x, FLOOR, m.dir, m.p);
+     });
+   }},
+
+  {group: 'Daytime, 09:00 to 16:00', name: 'workshop', type: 'event', parts: ['day'], secs: 12, title: 'Workshop',
+   text: 'He hammers at a toy car on the table, then holds it up proudly.',
+   draw: (T, e) => {
+     const m = mover(T, [[0.3, -40], [2, 108]]), ham = pulse(2.3, 2.6, 7.6, 7.9, T), up = sm(8.6, 9.4, T);
+     m.p.armA = mix(mix(m.p.armA, 1.9 + 0.55 * Math.sin(T * 12), ham), 2.7, up);
+     m.p.lift += 4 * Math.abs(Math.sin(T * 8)) * sm(9.8, 10.1, T);
+     scene(T, e, () => { if (up < 0.3) car(142, 266); lumpy(m.x, FLOOR, 1, m.p, ham > 0.5 ? hammer : up > 0.3 && car); });
+   }},
+  {group: 'Daytime, 09:00 to 16:00', name: 'baking', type: 'event', parts: ['day'], secs: 14, title: 'Baking',
+   text: 'He rolls dough at the table, carries the tray to the oven and steals a cookie.',
+   draw: (T, e) => {
+     const m = mover(T, [[0.3, -40], [1.8, 108], [5.6, 108], [8, 176]]);
+     const roll = pulse(2, 2.3, 5, 5.3, T), carry = pulse(5.3, 5.6, 8.6, 9, T), eat = pulse(10.4, 10.9, 11.8, 12.3, T);
+     m.p.armA = mix(mix(mix(m.p.armA, 1.2, roll), 1.3, carry), 2.5, eat);
+     m.p.armB = mix(mix(m.p.armB, 1.05, roll), 1.3, carry);
+     m.p.head = 0.06 * Math.sin(T * 14) * sm(10.9, 11.2, T);
+     scene(T, e, () => { if (T < 5.4) g.fillRect(132, 258, 28, 4); lumpy(m.x + 5 * roll * Math.sin(T * 7), FLOOR, 1, m.p, roll > 0.5 ? pin : carry > 0.5 && tray); });
+   }},
+  {group: 'Daytime, 09:00 to 16:00', name: 'wrapping', type: 'event', parts: ['day'], secs: 12, title: 'Wrapping',
+   text: 'He wraps a present, ties the bow and adds it to the pile.',
+   draw: (T, e) => {
+     const m = mover(T, [[0.3, 290], [1.6, 184], [8.4, 184], [9.8, 132], [10.6, 132], [12, 290]], -1);
+     const wrap = pulse(1.9, 2.2, 5.8, 6.1, T), tie = pulse(6.2, 6.4, 7.4, 7.6, T), carry = pulse(8.1, 8.4, 10.2, 10.5, T);
+     m.p.armA = mix(mix(mix(m.p.armA, 1.2 + 0.3 * Math.sin(T * 8), wrap), 1.4 + 0.15 * Math.sin(T * 20), tie), 1.3, carry);
+     m.p.armB = mix(mix(mix(m.p.armB, 1.2 - 0.3 * Math.sin(T * 8), wrap), 1.4 - 0.15 * Math.sin(T * 20), tie), 1.3, carry);
+     scene(T, e, () => {
+       if (T < 8.3) T > 7.5 ? gift(137, 246, 20, 16) : g.fillRect(137, 246, 20, 16);
+       if (T > 10.3) gift(99, 254, 18, 14);
+       lumpy(m.x, FLOOR, m.dir, m.p, carry > 0.5 && ((x, y) => gift(x - 4, y - 20, 20, 16)));
+     });
+   }},
+  {group: 'Daytime, 09:00 to 16:00', name: 'nap', type: 'event', parts: ['day'], secs: 12, title: 'Nap',
+   text: 'He dozes with his head on the table, starts awake, looks around and sinks back.',
+   draw: (T, e) => {
+     const awake = pulse(6, 6.15, 7.8, 8.6, T);
+     const p = {...SIT, lean: mix(0.6, 0.1, awake), armA: mix(1.5, 0.3, awake), armB: mix(1.4, 0.2, awake),
+                head: mix(0.35, 0.25 * Math.sin(T * 6), awake), lift: 0.8 * Math.sin(TAU * T / 4) * (1 - awake)};
+     scene(T, e, () => lumpy(...STOOL, -1, p));
+   }},
+
+  {group: 'Evening, 16:00 to 21:00', name: 'decorate', type: 'event', parts: ['evening'], secs: 14, title: 'The star',
+   text: 'The tree has no star. He jumps three times to reach the top, gets it on and cheers.',
+   draw: (T, e) => {
+     const m = mover(T, [[0.3, -40], [2.2, 84], [9.6, 84], [10.4, 66]]), placed = T >= 8.05, cheer = sm(10.6, 11, T);
+     const jump = Math.max(...[3.4, 5.4, 7.6].map(t => Math.sin(Math.PI * Math.min(1, Math.max(0, (T - t) / 0.9)))));
+     m.p.armA = mix(mix(1.4, 2.9, pulse(2.6, 3.2, 8.4, 9, T)), 2.6 + 0.3 * Math.sin(T * 10), cheer);
+     m.p.armB = mix(m.p.armB, -2.6 - 0.3 * Math.sin(T * 10), cheer);
+     m.p.lift += 40 * jump + 5 * Math.abs(Math.sin(T * 7)) * cheer;
+     scene(T, e, () => lumpy(m.x, FLOOR, 1, m.p, !placed && ((x, y) => star(x + 2, y - 10, 9))), {star: placed});
+   }},
+  {group: 'Evening, 16:00 to 21:00', name: 'letter', type: 'event', parts: ['evening'], secs: 14, title: 'Letter',
+   text: 'He sits at the table and writes a letter by candlelight, stopping once to think.',
+   draw: (T, e) => {
+     const think = pulse(6, 6.4, 8, 8.4, T);
+     const p = {...SIT, lean: mix(0.25, 0.05, think), armA: mix(1.15 + 0.06 * Math.sin(T * 14), 2.3, think), armB: 1, head: mix(0.2, -0.15, think)};
+     scene(T, e, () => { g.fillRect(133, 248, 5, 14); g.fillRect(144, 260, 18, 2); lumpy(...STOOL, -1, p, quill); },
+           {glow: () => { ctx.fillStyle = '#fff3c0'; ctx.beginPath(); ctx.ellipse(135.5, 242 + Math.sin(T * 9), 3, 6, 0, 0, TAU); ctx.fill(); }});
+   }},
+  {group: 'Evening, 16:00 to 21:00', name: 'bedtime', type: 'event', parts: ['evening'], secs: 14, title: 'Bedtime',
+   text: 'He yawns, blows out the candle and climbs into bed in the dark.',
+   draw: (T, e) => {
+     const m = mover(T, [[2.8, 160], [4.2, 110], [5.8, 110], [8.4, 100]]);
+     const yawn = pulse(0.5, 1, 2.2, 2.7, T), blow = pulse(4.5, 4.9, 5.3, 5.6, T), dark = T > 5.15, inBed = sm(8.5, 9.5, T), down = sm(10, 11.4, T);
+     const p = blend(blend(m.p, SITBED, inBed), LYING, down);
+     p.armA = mix(p.armA, 2.8, yawn); p.armB = mix(p.armB, -2.8, yawn);
+     p.head = -0.25 * yawn; p.lean += 0.35 * blow;
+     p.lift += 10 * Math.sin(Math.PI * inBed) + 0.8 * Math.sin(TAU * T / 5) * down;
+     scene(T, e, () => { g.fillRect(133, 248, 5, 14); lumpy(mix(m.x, BED[0], inBed), mix(FLOOR, BED[1], inBed), inBed > 0 ? 1 : m.dir, p); },
+           {warm: dark ? 0.06 : 1, fire: dark ? 0.4 : 1,
+            glow: () => { if (!dark) { ctx.fillStyle = '#fff3c0'; ctx.beginPath(); ctx.ellipse(135.5 + 4 * blow, 242, 3, 6, 0, 0, TAU); ctx.fill(); } }});
+   }},
+
+  {group: 'Any time while awake', name: 'walk', type: 'event', parts: AWAKE, secs: 9, title: 'Walk and wave',
+   text: 'He walks in, stops, waves at the window and walks on.',
+   draw: (T, e) => {
+     const m = mover(T, [[0.3, -40], [3, 60], [6, 60], [8.8, 290]]), k = pulse(3.1, 3.5, 5.4, 5.8, T);
+     m.p.armA = mix(m.p.armA, 2.6 + 0.35 * Math.sin(T * 11), k);
+     m.p.head = 0.08 * k * Math.sin(T * 5.5);
+     scene(T, e, () => lumpy(m.x, FLOOR, m.dir, m.p));
+   }},
+  {group: 'Any time while awake', name: 'peek', type: 'event', parts: AWAKE, secs: 9, title: 'Peek',
+   text: 'He comes right up to the curtain, looks around and tugs at it.',
+   draw: (T, e) => {
+     const m = mover(T, [[0.3, -40], [2.4, 60], [7.3, 60], [9, -50]]), near = pulse(2.6, 3.8, 6.3, 7.2, T), tug = pulse(4.4, 4.8, 5.6, 6, T);
+     m.p.head = 0.2 * near * Math.sin(T * 3);
+     m.p.armA = mix(m.p.armA, 2.2, tug);
+     scene(T, e, () => lumpy(m.x, FLOOR + 50 * near, m.dir, m.p, null, S * (1 + 0.7 * near)), {wob: tug, wobX: m.x + 30});
+   }},
+  {group: 'Any time while awake', name: 'startled', type: 'hide', parts: AWAKE, secs: 6, title: 'Startled',
+   text: 'Plays when the sensor sees someone: he jumps, runs out, then peeks back round the corner.',
+   draw: (T, e) => {
+     const m = mover(T, [[1, 120], [2, 300]], 1, 0.3), jump = pulse(0.5, 0.7, 0.7, 1, T), back = pulse(3.4, 3.8, 4.8, 5.1, T);
+     m.p.armA = mix(m.p.armA, 2.6, jump); m.p.armB = mix(m.p.armB, -2.6, jump);
+     m.p.lift += 18 * jump;
+     scene(T, e, () => { lumpy(m.x, FLOOR, 1, m.p); if (back > 0) lumpy(282 - 24 * back, FLOOR, -1, {...STAND, lean: 0.5}); });
+   }},
+
+  {group: 'Weather', name: 'snowy', type: 'event', parts: AWAKE, kinds: ['snow'], secs: 10, title: 'In from the snow',
+   text: 'Only when it snows in Heppenheim: he comes in, shakes the snow off, stamps his feet and warms up at the stove.',
+   draw: (T, e) => {
+     const m = mover(T, [[0.3, -40], [2.6, 112], [6.4, 112], [8, 176]]), shake = pulse(2.9, 3.1, 4.6, 4.9, T), stamp = pulse(5, 5.1, 6.2, 6.4, T), warm = sm(8.2, 8.8, T);
+     m.p.head = 0.3 * shake * Math.sin(T * 22); m.p.lean += 0.06 * shake * Math.sin(T * 22);
+     m.p.legA = m.p.legA.map(v => v + 0.6 * stamp * Math.max(0, Math.sin(T * 12)));
+     m.p.legB = m.p.legB.map(v => v + 0.6 * stamp * Math.max(0, -Math.sin(T * 12)));
+     m.p.armA = mix(m.p.armA, 1.25 + 0.1 * Math.sin(T * 16), warm); m.p.armB = mix(m.p.armB, 1.25 - 0.1 * Math.sin(T * 16), warm);
+     scene(T, e, () => { sprinkle(m.x, 175, T, 8, 50, 0.3, 2.9); sprinkle(m.x, 175, T, 30, 70, 2.9, 4.6); lumpy(m.x, FLOOR, m.dir, m.p); });
+   }},
+  {group: 'Weather', name: 'rainy', type: 'event', parts: AWAKE, kinds: ['rain'], secs: 10, title: 'In from the rain',
+   text: 'Only when it rains: he comes in under a dripping umbrella, closes it, shakes it out and walks on.',
+   draw: (T, e) => {
+     const m = mover(T, [[0.3, -40], [3, 112], [6.5, 112], [9.5, 290]]), open = T < 4;
+     m.p.armA = open ? 2.5 : mix(2.5, 0.7, sm(4, 4.5, T)) + 0.3 * pulse(4.8, 5, 6, 6.2, T) * Math.sin(T * 18);
+     scene(T, e, () => {
+       if (T < 6.3) for (let i = 0; i < 6; i++) { const k = (T * 1.2 + rnd(i)) % 1; dot(m.x + (open ? (i - 2.5) * 13 : 22 + i), 300 - (open ? 128 : 60) * (1 - k), 1.6); }
+       lumpy(m.x, FLOOR, m.dir, m.p, open ? umbrella : closedUmbrella);
+     });
+   }},
+  {group: 'Weather', name: 'windy', type: 'event', parts: AWAKE, kinds: ['wind'], secs: 10, title: 'Gust',
+   text: 'Only when it is stormy: a gust shakes the curtain, he holds on to his hat and is pushed back.',
+   draw: (T, e) => {
+     const m = mover(T, [[0.3, -40], [3, 104], [5.6, 86], [9.4, 290]]), gust = pulse(2.8, 3.2, 5.2, 5.8, T);
+     m.p.armA = mix(m.p.armA, 2.95, gust);
+     m.p.lean -= 0.2 * gust;
+     scene(T, e, () => lumpy(m.x, FLOOR, 1, m.p), {gust: 1.1 * gust});
+   }},
+  {group: 'Weather', name: 'chilly', type: 'event', parts: AWAKE, kinds: ['cold'], secs: 10, title: 'Warming up',
+   text: 'Only when it is freezing: he hurries to the stove, rubs his hands and shivers.',
+   draw: (T, e) => {
+     const m = mover(T, [[0.3, -40], [2.6, 176]]), at = sm(2.6, 3, T);
+     m.p.armA = mix(m.p.armA, 1.25 + 0.12 * Math.sin(T * 16), at); m.p.armB = mix(m.p.armB, 1.25 - 0.12 * Math.sin(T * 16), at);
+     m.p.lift += 3 * Math.abs(Math.sin(T * 6)) * pulse(6, 6.2, 8, 8.2, T);
+     scene(T, e, () => lumpy(m.x + at * 1.2 * Math.sin(T * 37), FLOOR, 1, m.p));
+   }},
+];
+
+// The screen cuts from one clip to the next without a fade. To hide the cut, every scene is padded to a multiple of
+// 10 s (the idle loop) and blended into the empty room over its first and last 0.8 s.
+const frames = c => Math.ceil(c.secs / 10) * 100;
+const blank = Object.assign(document.createElement('canvas'), {width: 240, height: 320}).getContext('2d');
+function draw(clip, T, e) {
+  clip.draw(T, e);
+  const k = 1 - pulse(0, 0.8, frames(clip) / 10 - 0.8, frames(clip) / 10, T);
+  if (clip.type === 'idle' || k <= 0) return;
+  const main = ctx;
+  ctx = blank; scene(T, e); ctx = main;
+  ctx.globalAlpha = k; ctx.drawImage(blank.canvas, 0, 0); ctx.globalAlpha = 1;
+}
+
+onload = () => {
+  const out = () => document.body.appendChild(document.createElement('pre'));
+  if (q.has('list')) {
+    out().textContent = '\n' + CLIPS.flatMap(c => (c.kinds || KINDS).flatMap(kind => c.parts.map(part =>
+      `CLIP ${kind}/${part}/${c.type}/${c.name} ${frames(c)}`))).join('\n') + '\n';
+    return;
+  }
+  if (q.has('render')) {
+    const [kind, part, , name] = q.get('render').split('/'), clip = CLIPS.find(c => c.name === name), pre = out();
+    ctx = Object.assign(document.createElement('canvas'), {width: 240, height: 320}).getContext('2d');
+    for (let f = 0; f < frames(clip); f++) { draw(clip, f / 10, {part, kind}); pre.textContent += ctx.canvas.toDataURL('image/png') + '\n'; }
+    return;
+  }
+  const list = document.getElementById('clips'), kindSel = document.getElementById('kind'), partSel = document.getElementById('part');
+  kindSel.innerHTML = KINDS.map(k => `<option>${k}`).join('');
+  document.getElementById('frame').onchange = e => list.classList.toggle('frame', e.target.checked);
+  let start = Date.now(), group;
+  for (const clip of CLIPS) {
+    if (clip.group !== group) list.appendChild(document.createElement('h2')).textContent = group = clip.group;
+    const fig = list.appendChild(document.createElement('figure'));
+    fig.innerHTML = `<div class="win"><canvas width="240" height="320"></canvas></div>
+      <figcaption><b>${clip.title}</b>${clip.text} <code>${clip.type}/${clip.name}, ${clip.secs} s</code></figcaption>`;
+    clip.ctx = fig.querySelector('canvas').getContext('2d');
+    fig.querySelector('.win').onclick = () => start = Date.now();
+  }
+  setInterval(() => {
+    const f = Math.floor((Date.now() - start) / 100);
+    for (const clip of CLIPS) {
+      ctx = clip.ctx;
+      draw(clip, f % frames(clip) / 10, {part: clip.parts.includes(partSel.value) ? partSel.value : clip.parts[0], kind: clip.kinds ? clip.kinds[0] : kindSel.value});
+    }
+  }, 100);
+};
+</script>
