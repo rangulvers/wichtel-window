@@ -34,13 +34,23 @@ const char *weather = "clear";  // as fetched; effectiveWeather() applies the da
 struct {
   int brightDay = 255, brightNight = 40, wake = 6 * 60 + 30, sleep = 21 * 60, eventMin = 3, eventMax = 15;
   bool motion = true;
-  String weather;  // empty = from Heppenheim
+  String weather;    // empty = from Heppenheim
+  String day;        // "MMDD" to pretend it is that date, empty = today
+  String birthdays;  // "MMDD,MMDD": the cake stands on the table on these dates
 } cfg;
 WebServer server(80);
 bool serverUp, otaUp, uploaded;
 File incoming;
 String nowPlaying, requested;  // requested: clip chosen with "Play now"
-String nextClip;               // the surprise that plays at nextEventAt
+const char *requestedWhy = "play-dashboard";
+String nextClip, nextFor;      // the surprise that plays at nextEventAt, and the base() it was picked for
+// Sprites laid over every frame (format in logic.h): today's /days/MMDD.lay, the birthday cake and the note in /sign.lay.
+Sprite sprites[80];
+uint8_t *layerData[3];
+int spriteCount;
+String layerKey;
+bool layersDirty, signHeld;  // signHeld: the new note appears when Lumpy waves, not before
+uint32_t frameNo;
 bool pulledByMotion;           // motion moved nextEventAt forward
 
 void fadeTo(int target) {
@@ -69,6 +79,19 @@ int nextByte() {
 }
 
 int drawBlock(JPEGDRAW *d) {
+  for (int i = 0; i < spriteCount; i++) {
+    const Sprite &s = sprites[i];
+    int x0 = max(d->x, s.x), x1 = min(d->x + d->iWidth, s.x + s.w), y0 = max(d->y, s.y), y1 = min(d->y + d->iHeight, s.y + s.h);
+    if (x0 >= x1 || y0 >= y1) continue;
+    // flames and tree lights change brightness about three times a second, each on its own
+    int k = s.flags & SPR_TWINKLE ? 150 + (((frameNo / 3 + i * 7) * 2654435761u) >> 24) % 107 : 256;
+    for (int y = y0; y < y1; y++)
+      for (int x = x0; x < x1; x++) {
+        int a = s.flags & SPR_FLAT ? 255 : s.alpha[(y - s.y) * s.w + x - s.x];
+        uint16_t &px = d->pPixels[(y - d->y) * d->iWidth + x - d->x];
+        if (a) px = tint(px, s, (a + 1) * k >> 8);
+      }
+  }
   tft.pushImage(d->x, d->y, d->iWidth, d->iHeight, d->pPixels);
   return 1;
 }
@@ -96,10 +119,59 @@ const char *part() {
 String effectiveWeather() { return cfg.weather != "" ? cfg.weather : String(weather); }
 String base() { return "/" + effectiveWeather() + "/" + part(); }
 
+// "MMDD", or "" while the clock is not set.
+String today() {
+  struct tm t;
+  char b[5] = "";
+  if (getLocalTime(&t, 0)) strftime(b, sizeof b, "%m%d", &t);
+  return cfg.day != "" ? cfg.day : String(b);
+}
+
 // The scene for the next surprise. Picked ahead so the dashboard can show it; picked again if weather or time of day changed.
+// On a special day, one in three comes from /days/MMDD (Santa on the 24th, fireworks on New Year's Eve).
 String upcoming() {
-  if (!nextClip.startsWith(base() + "/")) nextClip = pickClip(base() + "/event");
+  if (nextClip == "" || nextFor != today() + base()) {
+    nextFor = today() + base();
+    nextClip = random(3) ? "" : pickClip("/days/" + today() + base() + "/event");
+    if (nextClip == "") nextClip = pickClip(base() + "/event");
+  }
   return nextClip;
+}
+
+// Loads the sprites for this clip. The tree only stands in evening clips, so the time of day comes from the clip's path.
+void loadLayers(const String &clipPath) {
+  uint8_t bit = clipPath.indexOf("/morning/") >= 0 ? 1 : clipPath.indexOf("/day/") >= 0 ? 2 : clipPath.indexOf("/evening/") >= 0 ? 4 : 8;
+  String day = today(), key = day + bit + cfg.birthdays;
+  if (key == layerKey && !layersDirty) return;
+  layerKey = key;
+  layersDirty = false;
+  spriteCount = 0;
+  String files[3] = {day != "" ? "/days/" + day + ".lay" : "", day != "" && cfg.birthdays.indexOf(day) >= 0 ? "/days/birthday.lay" : "",
+                     signHeld ? "" : "/sign.lay"};
+  for (int i = 0; i < 3; i++) {
+    free(layerData[i]);
+    layerData[i] = nullptr;
+    File f = files[i] != "" ? SD.open(files[i]) : File();
+    size_t n = f ? f.size() : 0;
+    if (!n || n > 60000 || !(layerData[i] = (uint8_t *)malloc(n))) continue;
+    f.read(layerData[i], n);
+    spriteCount += parseSprites(layerData[i], n, bit, sprites + spriteCount, 80 - spriteCount);
+  }
+  Serial.printf("layers %s: %d sprites, largest free block %u\n", key.c_str(), spriteCount, ESP.getMaxAllocHeap());
+}
+
+// Files the dashboard may write or delete: clips and layer files, never wifi.txt or ota.txt.
+bool cardPath(const String &path) {
+  return path.startsWith("/") && path.indexOf("..") < 0 && (path.endsWith(".mjpeg") || path.endsWith(".lay"));
+}
+
+// Lumpy walks in and waves. False at night, when he is asleep.
+bool wave(const char *why) {
+  String clip = base() + "/event/walk.mjpeg";
+  if (!strcmp(part(), "night") || !SD.exists(clip)) return false;
+  requested = clip;
+  requestedWhy = why;
+  return true;
 }
 
 // One line in /log.csv on the card: time, what happened, detail, weather.
@@ -125,13 +197,21 @@ bool setting(const String &k, const String &v) {
   else if (k == "eventMax") cfg.eventMax = constrain(n, 1, 240);
   else if (k == "motion") cfg.motion = n != 0;
   else if (k == "weather") cfg.weather = v == "clear" || v == "cold" || v == "snow" || v == "rain" || v == "wind" ? v : "";
+  else if (k == "day" || k == "birthdays") {
+    for (char c : v)
+      if (!isdigit(c) && c != ',') return false;
+    if (k == "day" && v.length() != 0 && v.length() != 4) return false;
+    if (v.length() > 49) return false;
+    (k == "day" ? cfg.day : cfg.birthdays) = v;
+  }
   else return false;
   return true;
 }
 
 String settingsText(const char *fmt) {
-  char buf[220];
-  snprintf(buf, sizeof buf, fmt, cfg.brightDay, cfg.brightNight, cfg.wake, cfg.sleep, cfg.eventMin, cfg.eventMax, cfg.motion, cfg.weather.c_str());
+  char buf[340];
+  snprintf(buf, sizeof buf, fmt, cfg.brightDay, cfg.brightNight, cfg.wake, cfg.sleep, cfg.eventMin, cfg.eventMax, cfg.motion, cfg.weather.c_str(),
+           cfg.day.c_str(), cfg.birthdays.c_str());
   return buf;
 }
 
@@ -142,17 +222,20 @@ void handleState() {
   String json = String("{\"time\":\"") + clock + "\",\"part\":\"" + part() + "\",\"weather\":\"" + effectiveWeather() + "\",\"auto\":\"" + weather +
                 "\",\"clip\":\"" + nowPlaying + "\",\"next\":\"" + (strcmp(part(), "night") ? upcoming() : String()) +
                 "\",\"nextIn\":" + max(0, (int)(nextEventAt - millis()) / 1000) + ",\"rssi\":" + WiFi.RSSI() +
-                ",\"motionAgo\":" + (motionSeenAt ? (int)((millis() - motionSeenAt) / 1000) : -1) + ",\"cfg\":" +
-                settingsText("{\"brightDay\":%d,\"brightNight\":%d,\"wake\":%d,\"sleep\":%d,\"eventMin\":%d,\"eventMax\":%d,\"motion\":%d,\"weather\":\"%s\"}") + "}";
+                ",\"motionAgo\":" + (motionSeenAt ? (int)((millis() - motionSeenAt) / 1000) : -1) + ",\"day\":\"" + today() +
+                "\",\"sprites\":" + spriteCount + ",\"heap\":" + ESP.getMaxAllocHeap() + ",\"note\":" + (int)SD.exists("/sign.lay") + ",\"cfg\":" +
+                settingsText("{\"brightDay\":%d,\"brightNight\":%d,\"wake\":%d,\"sleep\":%d,\"eventMin\":%d,\"eventMax\":%d,\"motion\":%d,\"weather\":\"%s\",\"day\":\"%s\",\"birthdays\":\"%s\"}") + "}";
   server.send(200, "application/json", json);
 }
 
-// Every scene of the current weather, for the "Play now" buttons.
+// Every scene of the current weather, and today's special ones, for the "Play now" buttons.
 void handleClips() {
   String json = "[";
-  for (const char *p : {"morning", "day", "evening"})
+  String roots[] = {"", "/days/" + today()};
+  for (const String &root : roots)
+   for (const char *p : {"morning", "day", "evening"})
     for (const char *type : {"event", "hide"}) {
-      String dir = "/" + effectiveWeather() + "/" + p + "/" + type;
+      String dir = root + "/" + effectiveWeather() + "/" + p + "/" + type;
       File d = SD.open(dir);
       for (File f = d.openNextFile(); f; f = d.openNextFile()) {
         String name = f.name();
@@ -168,7 +251,7 @@ void handleSet() {
   for (int i = 0; i < server.args(); i++) ok = setting(server.argName(i), server.arg(i)) && ok;
   if (ok) {
     File f = SD.open("/settings.txt", FILE_WRITE);
-    f.print(settingsText("brightDay=%d\nbrightNight=%d\nwake=%d\nsleep=%d\neventMin=%d\neventMax=%d\nmotion=%d\nweather=%s\n"));
+    f.print(settingsText("brightDay=%d\nbrightNight=%d\nwake=%d\nsleep=%d\neventMin=%d\neventMax=%d\nmotion=%d\nweather=%s\nday=%s\nbirthdays=%s\n"));
     f.close();
     scheduleEvent();
   }
@@ -178,19 +261,21 @@ void handleSet() {
 void handlePlay() {
   String path = server.arg("clip");
   // only clips that are really on the card
-  bool ok = path.startsWith("/") && path.indexOf("..") < 0 && path.endsWith(".mjpeg") && SD.exists(path);
-  if (ok) requested = path;
+  bool ok = cardPath(path) && path.endsWith(".mjpeg") && SD.exists(path);
+  if (ok) {
+    requested = path;
+    requestedWhy = "play-dashboard";
+  }
   server.send(ok ? 200 : 404, "text/plain", ok ? "ok" : "no such clip");
 }
 
-// POST /upload, one clip per request, file name = its path on the card. Written next to the old clip and swapped in at the end,
-// so a clip that is playing is never half written. Only .mjpeg paths, so wifi.txt and ota.txt cannot be replaced.
+// POST /upload, one file per request, file name = its path on the card. Written next to the old file and swapped in at the end,
+// so a clip that is playing is never half written.
 void handleUpload() {
   HTTPUpload &u = server.upload();
   String path = u.filename;
   if (u.status == UPLOAD_FILE_START) {
-    bool ok = path.startsWith("/") && path.indexOf("..") < 0 && path.endsWith(".mjpeg");
-    incoming = ok ? SD.open(path + ".part", FILE_WRITE, true) : File();
+    incoming = cardPath(path) ? SD.open(path + ".part", FILE_WRITE, true) : File();
   } else if (u.status == UPLOAD_FILE_WRITE) {
     if (incoming && incoming.write(u.buf, u.currentSize) != u.currentSize) incoming.close();  // card full
   } else if (incoming) {
@@ -198,6 +283,8 @@ void handleUpload() {
     if (u.status == UPLOAD_FILE_END) {
       SD.remove(path);
       uploaded = SD.rename(path + ".part", path);
+      layersDirty = true;
+      if (path == "/sign.lay") signHeld = wave("play-sign");
     }
   }
 }
@@ -212,11 +299,18 @@ void housekeeping() {
     server.on("/clips", handleClips);
     server.on("/set", handleSet);
     server.on("/play", handlePlay);
+    // also a page for the phone's home screen: opening it makes him wave
+    server.on("/wave", [] {
+      server.send(200, "text/html", String("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Lumpy</title>"
+                                           "<body style='background:#23262d;color:#e8e4dc;font:22px system-ui;text-align:center;padding-top:30vh'>") +
+                                      (wave("play-wave") ? "Lumpy waves." : "Lumpy is asleep.") + "<p><a href=/wave style='color:#c9b98f'>Again</a>");
+    });
     server.on("/log", [] { File f = SD.open("/log.csv"); server.streamFile(f, "text/csv"); f.close(); });
     // remove a clip, or start the log again
     server.on("/delete", [] {
       String path = server.arg("path");
-      bool ok = path.indexOf("..") < 0 && ((path.startsWith("/") && path.endsWith(".mjpeg")) || path == "/log.csv") && SD.remove(path);
+      bool ok = (cardPath(path) || path == "/log.csv") && SD.remove(path);
+      layersDirty = true;
       server.send(ok ? 200 : 404, "text/plain", ok ? "ok" : "not removed");
     });
     server.on("/upload", HTTP_POST, [] {
@@ -291,6 +385,7 @@ const char *dueSurprise() {
 // so an "event" waits for the loop to finish.
 const char *play(const String &path, bool up, bool idle) {
   nowPlaying = path;
+  loadLayers(path);
   clip = SD.open(path);
   chunkLen = chunkPos = 0;
   uint32_t start = millis(), due = start;
@@ -306,6 +401,12 @@ const char *play(const String &path, bool up, bool idle) {
       jpeg.close();
     }
     frames++;
+    frameNo++;
+    if (signHeld && frames == 45) {  // he is waving now
+      signHeld = false;
+      layersDirty = true;
+      loadLayers(path);
+    }
     fadeTo(up ? cfg.brightDay : cfg.brightNight);
     housekeeping();
     if (idle && up && !surprise) surprise = dueSurprise();
@@ -372,8 +473,10 @@ void loop() {
   if (requested != "") {
     String r = requested;
     requested = "";
-    logLine("play-dashboard", r);
+    logLine(requestedWhy, r);
     play(r, up, false);
+    layersDirty = layersDirty || signHeld;
+    signHeld = false;
   } else if (surprise) {
     bool hide = !strcmp(surprise, "hide");
     String s = hide ? pickClip(dir + "/hide") : upcoming();

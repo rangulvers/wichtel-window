@@ -19,7 +19,9 @@
 <div>Every scene as it plays on the screen, 10 frames per second. Click a scene to restart all of them.<br>
   Weather <select id="kind"></select>
   &nbsp; Time of day for the "any time" scenes <select id="part"><option>morning<option>day<option selected>evening</select>
-  &nbsp; <label><input type="checkbox" id="frame"> show the printed window bars</label></div>
+  &nbsp; <label><input type="checkbox" id="frame"> show the printed window bars</label><br>
+  Date for the countdown (shelf, tree lights, wreath, boots) <input type="date" id="date">
+  &nbsp; <label><input type="checkbox" id="bday"> birthday cake</label></div>
 <div id="clips"></div>
 <script>
 // Gallery without parameters. tools/render.sh uses ?list for the clip list and ?render=weather/time/type/name for the frames.
@@ -224,6 +226,37 @@ const sprinkle = (x, y, T, n, spread, t0, t1) => {  // small things falling off 
   for (let i = 0; i < n; i++) { const age = T - mix(t0, t1, rnd(i + 7)); if (age > 0 && age < 0.9) dot(x + (rnd(i + 33) - 0.5) * spread, y + age * 130, 1.8); }
 };
 
+// Santa, seen from the side and very close to the curtain. phase = walk cycle, look turns his head.
+function santa(x, y, phase, look) {
+  const a = Math.sin(phase) * 0.45;
+  g.save();
+  g.translate(x, y - Math.abs(Math.cos(phase)) * 5);
+  g.scale(1.9, 1.9);
+  for (const [hx, t] of [[-8, -a], [8, a]]) { const [ex, ey] = limb(hx, -40, t, t * 0.5, 18, 15); dot(ex + 7, ey + 2, 14, 8); }
+  dot(-30, -84, 27, 31);  // sack on his back
+  dot(0, -66, 29, 33);    // coat
+  line(12, -92, -22, -104, 10);  // arm holding the sack
+  limb(16, -84, 0.7 - a, 1.5 - a, 15, 11);
+  g.translate(6, -104); g.rotate(look);
+  dot(0, -12, 19);
+  g.beginPath(); g.moveTo(-2, -2); g.lineTo(26, -8); g.lineTo(20, 22); g.lineTo(-8, 10); g.fill();  // beard
+  g.beginPath(); g.moveTo(-20, -18); g.lineTo(20, -22); g.lineTo(-36, -52); g.fill();  // hat, tip hangs back
+  dot(-38, -52, 7);
+  g.beginPath(); g.roundRect(-22, -28, 46, 10, 4); g.fill();
+  g.restore();
+}
+// Firework seen as a reflection on the glass: started at t0, centre x, y.
+function burst(T, t0, x, y, hue) {
+  const k = (T - t0) / 1.6;
+  if (k < 0 || k > 1) return;
+  ctx.strokeStyle = `hsla(${hue},90%,72%,${0.8 * (1 - k)})`;
+  ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+  for (let i = 0; i < 28; i++) {  // long and short sparks trailing behind their tips
+    const r = (i % 2 ? 62 : 38) * Math.sqrt(k), a = i * TAU / 28, c = Math.cos(a), sn = Math.sin(a), drop = 22 * k * k;
+    ctx.beginPath(); ctx.moveTo(x + c * r * 0.6, y + sn * r * 0.6 + drop); ctx.lineTo(x + c * r, y + sn * r + drop); ctx.stroke();
+  }
+}
+
 // The idle clips must loop without a jump: 10 s long, and everything in them repeats after 10 s.
 const CLIPS = [
   {group: 'Always there', name: 'room', type: 'idle', parts: AWAKE, secs: 10, title: 'Empty room',
@@ -400,7 +433,93 @@ const CLIPS = [
      m.p.lift += 3 * Math.abs(Math.sin(T * 6)) * pulse(6, 6.2, 8, 8.2, T);
      scene(T, e, () => lumpy(m.x + at * 1.2 * Math.sin(T * 37), FLOOR, 1, m.p));
    }},
+
+  // day: only on that date (MMDD); the board takes one surprise in three from these.
+  {group: 'Special days', name: 'santa', type: 'event', day: '1224', parts: ['evening'], secs: 10, title: '24 December: Santa',
+   text: 'A huge shadow with a sack passes right behind the curtain, stops, looks around and goes on.',
+   draw: (T, e) => {
+     const x = track(T, [[0.8, -110], [3.6, 110], [5.6, 110], [9, 360]]), still = pulse(3.5, 3.9, 5.3, 5.7, T);
+     scene(T, e, () => santa(x, 338, x * 0.07, 0.35 * still * Math.sin(T * 3.2)));
+   }},
+  {group: 'Special days', name: 'fireworks', type: 'event', day: '1231', parts: ['evening'], secs: 10, title: '31 December: Fireworks',
+   text: 'Rockets reflect in the glass. Lumpy runs to the window, looks up and jumps at every bang.',
+   draw: (T, e) => {
+     const m = mover(T, [[0.3, -40], [2, 70], [8.2, 70], [9.6, -50]]), at = pulse(2, 2.3, 8, 8.3, T), bangs = [2.6, 3.9, 5, 6.1, 7];
+     const hop = Math.max(...bangs.map(t => Math.sin(Math.PI * Math.min(1, Math.max(0, (T - t - 0.2) / 0.6)))));
+     m.p.head = -0.3 * at; m.p.lift += 14 * hop;
+     m.p.armA = mix(m.p.armA, 2.7, hop); m.p.armB = mix(m.p.armB, -2.7, hop);
+     scene(T, e, () => lumpy(m.x, FLOOR, m.dir, m.p));
+     ctx.globalCompositeOperation = 'lighter';
+     bangs.forEach((t, i) => burst(T, t, [150, 70, 185, 110, 160][i], [90, 70, 130, 110, 60][i], [45, 0, 200, 120, 300][i]));
+     ctx.globalCompositeOperation = 'source-over';
+   }},
 ];
+
+// Things that follow the date. They are not in the clips: the board lays them over every frame from /days/MMDD.lay on the card
+// (format in src/logic.h). Shadows are drawn like the furniture, lights are added on top and flicker on the board.
+const SHADOW = [26, 21, 18], FLAME = [255, 226, 150], ALL = 15, EVENING = 4, ADD = 1, TWINKLE = 4;
+const YEAR = +(q.get('year') || new Date().getFullYear() - (new Date().getMonth() < 6 ? 1 : 0));  // the year the season starts in
+const shelfGift = i => { const w = 10 + Math.floor(rnd(i + 3) * 4), h = 9 + Math.floor(rnd(i + 9) * 6); gift(12 + (i % 8) * 15, 140 - 30 * Math.floor(i / 8) - h, w, h); };
+const treeLight = i => { const [top, half] = [[186, 13], [214, 19], [244, 25]][i % 3], y = top + 12 + rnd(i + 20) * 30; dot(104 + (rnd(i + 40) * 2 - 1) * half * (y - top) / 46 * 0.8, y, 2.2); };
+const candleX = i => 177 + i * 10;
+function itemsFor(date, birthday) {
+  const dec = date.getMonth() === 11, d = date.getDate(), items = [];
+  const shade = draw => items.push({flags: 0, parts: ALL, rgb: SHADOW, k: 0.5, blur: 2, draw});
+  const light = (parts, rgb, draw) => items.push({flags: ADD | TWINKLE, parts, rgb, k: 1, blur: 1, draw});
+  if (dec && d <= 24) shade(() => {  // one more present on the shelf every day; on the 25th they are gone
+    for (let row = 0; row * 8 < d; row++) g.fillRect(8, 140 - 30 * row, 126, 3);
+    for (let i = 0; i < d; i++) shelfGift(i);
+  });
+  const lights = dec ? Math.min(24, d) : date.getMonth() === 0 && d <= 6 ? 24 : 0;  // one more light on the tree, kept until 6 January
+  for (let i = 0; i < lights; i++) light(EVENING, [255, [214, 120, 150][i % 3], [120, 90, 60][i % 3]], () => treeLight(i));
+  const fourth = new Date(YEAR, 11, 24);
+  fourth.setDate(24 - fourth.getDay());  // fourth Advent = last Sunday up to 24 December
+  const candles = [21, 14, 7, 0].filter(back => date >= new Date(YEAR, 11, fourth.getDate() - back)).length;
+  if (candles && date <= new Date(YEAR + 1, 0, 6)) {  // Advent wreath hanging between lamp and stove pipe
+    shade(() => {
+      line(172, 0, 174, 60, 1.5); line(212, 0, 210, 60, 1.5);
+      g.lineWidth = 7; g.beginPath(); g.ellipse(192, 64, 21, 6, 0, 0, TAU); g.stroke();
+      for (let i = 0; i < 4; i++) g.fillRect(candleX(i) - 2, 46, 4, 14);
+    });
+    for (let i = 0; i < candles; i++) light(ALL, FLAME, () => dot(candleX(i), 41, 2.6, 4.5));
+  }
+  if (dec && d === 6) shade(() => {  // St Nicholas: two filled boots by the bed
+    for (const x of [100, 114]) { g.fillRect(x, 282, 8, 16); dot(x + 7, 296, 8, 4.5); line(x + 4, 282, x + 4, 272, 2); g.lineWidth = 2; g.beginPath(); g.arc(x + 7, 272, 3, Math.PI, TAU); g.stroke(); }
+  });
+  if (birthday) {
+    shade(() => { g.fillRect(134, 251, 24, 11); g.fillRect(139, 243, 14, 8); g.fillRect(145, 235, 2, 8); });
+    light(ALL, FLAME, () => dot(146, 231, 2.6, 4.5));
+  }
+  return items;
+}
+// Items -> sprites: the alpha of each item inside its bounding box.
+const soft = Object.assign(document.createElement('canvas'), {width: 240, height: 320}).getContext('2d', {willReadFrequently: true});
+function sprites(items) {
+  return items.map(it => {
+    g.clearRect(0, 0, 240, 320); it.draw();
+    soft.clearRect(0, 0, 240, 320); soft.filter = `blur(${it.blur}px)`; soft.drawImage(shadow, 0, 0);
+    const px = soft.getImageData(0, 0, 240, 320).data;
+    let x0 = 240, y0 = 320, x1 = 0, y1 = 0;
+    for (let i = 0; i < 240 * 320; i++) if (px[i * 4 + 3] > 6) { x0 = Math.min(x0, i % 240); x1 = Math.max(x1, i % 240); y0 = Math.min(y0, Math.floor(i / 240)); y1 = Math.max(y1, Math.floor(i / 240)); }
+    const w = x1 - x0 + 1, h = y1 - y0 + 1, alpha = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) alpha[y * w + x] = px[((y0 + y) * 240 + x0 + x) * 4 + 3] * it.k;
+    return {...it, x: x0, y: y0, w, h, alpha};
+  });
+}
+const layerFile = list => Uint8Array.from(list.flatMap(s => [s.x & 255, s.x >> 8, s.y & 255, s.y >> 8, s.w & 255, s.w >> 8, s.h & 255, s.h >> 8, s.flags, s.parts, ...s.rgb, ...s.alpha]));
+// The same mixing as tint() on the board, for the gallery.
+function overlay(c, list, part, f) {
+  const img = c.getImageData(0, 0, 240, 320), bit = 1 << ['morning', 'day', 'evening', 'night'].indexOf(part);
+  list.forEach((s, n) => {
+    if (!(s.parts & bit)) return;
+    const k = s.flags & TWINKLE ? 0.6 + 0.4 * rnd(Math.floor(f / 3) + n * 7) : 1;
+    for (let y = 0; y < s.h; y++) for (let x = 0; x < s.w; x++) {
+      const a = s.alpha[y * s.w + x] / 255 * k, i = ((s.y + y) * 240 + s.x + x) * 4;
+      for (let ch = 0; ch < 3; ch++) img.data[i + ch] = s.flags & ADD ? Math.min(255, img.data[i + ch] + s.rgb[ch] * a) : img.data[i + ch] + (s.rgb[ch] - img.data[i + ch]) * a;
+    }
+  });
+  c.putImageData(img, 0, 0);
+}
 
 // The screen cuts from one clip to the next without a fade. To hide the cut, every scene is padded to a multiple of
 // 10 s (the idle loop) and blended into the empty room over its first and last 0.8 s.
@@ -419,11 +538,21 @@ onload = () => {
   const out = () => document.body.appendChild(document.createElement('pre'));
   if (q.has('list')) {
     out().textContent = '\n' + CLIPS.flatMap(c => (c.kinds || KINDS).flatMap(kind => c.parts.map(part =>
-      `CLIP ${kind}/${part}/${c.type}/${c.name} ${frames(c)}`))).join('\n') + '\n';
+      `CLIP ${c.day ? `days/${c.day}/` : ''}${kind}/${part}/${c.type}/${c.name} ${frames(c)}`))).join('\n') + '\n';
+    return;
+  }
+  if (q.has('layers')) {  // one file per day from the first Advent to 6 January, and the birthday cake
+    const b64 = list => btoa(String.fromCharCode(...layerFile(sprites(list))));
+    let text = `\nLAYER days/birthday ${b64(itemsFor(new Date(YEAR, 6, 1), true))}\n`;
+    for (let day = new Date(YEAR, 10, 25); day <= new Date(YEAR + 1, 0, 6); day.setDate(day.getDate() + 1)) {
+      const items = itemsFor(day);
+      if (items.length) text += `LAYER days/${String(day.getMonth() + 1).padStart(2, 0)}${String(day.getDate()).padStart(2, 0)} ${b64(items)}\n`;
+    }
+    out().textContent = text;
     return;
   }
   if (q.has('render')) {
-    const [kind, part, , name] = q.get('render').split('/'), clip = CLIPS.find(c => c.name === name), pre = out();
+    const [name, , part, kind] = q.get('render').split('/').reverse(), clip = CLIPS.find(c => c.name === name), pre = out();
     ctx = Object.assign(document.createElement('canvas'), {width: 240, height: 320}).getContext('2d');
     for (let f = 0; f < frames(clip); f++) { draw(clip, f / 10, {part, kind}); pre.textContent += ctx.canvas.toDataURL('image/png') + '\n'; }
     return;
@@ -431,20 +560,27 @@ onload = () => {
   const list = document.getElementById('clips'), kindSel = document.getElementById('kind'), partSel = document.getElementById('part');
   kindSel.innerHTML = KINDS.map(k => `<option>${k}`).join('');
   document.getElementById('frame').onchange = e => list.classList.toggle('frame', e.target.checked);
-  let start = Date.now(), group;
+  const dateSel = document.getElementById('date'), bday = document.getElementById('bday');
+  dateSel.valueAsDate = new Date();
+  let start = Date.now(), group, shown, today;
+  const ctxOpts = {willReadFrequently: true};
   for (const clip of CLIPS) {
     if (clip.group !== group) list.appendChild(document.createElement('h2')).textContent = group = clip.group;
     const fig = list.appendChild(document.createElement('figure'));
     fig.innerHTML = `<div class="win"><canvas width="240" height="320"></canvas></div>
       <figcaption><b>${clip.title}</b>${clip.text} <code>${clip.type}/${clip.name}, ${clip.secs} s</code></figcaption>`;
-    clip.ctx = fig.querySelector('canvas').getContext('2d');
+    clip.ctx = fig.querySelector('canvas').getContext('2d', ctxOpts);
     fig.querySelector('.win').onclick = () => start = Date.now();
   }
   setInterval(() => {
     const f = Math.floor((Date.now() - start) / 100);
+    if (shown !== dateSel.value + bday.checked) { shown = dateSel.value + bday.checked; today = sprites(itemsFor(new Date(dateSel.value + 'T12:00'), bday.checked)); }
     for (const clip of CLIPS) {
       ctx = clip.ctx;
-      draw(clip, f % frames(clip) / 10, {part: clip.parts.includes(partSel.value) ? partSel.value : clip.parts[0], kind: clip.kinds ? clip.kinds[0] : kindSel.value});
+      const part = clip.parts.includes(partSel.value) ? partSel.value : clip.parts[0];
+      draw(clip, f % frames(clip) / 10, {part, kind: clip.kinds ? clip.kinds[0] : kindSel.value});
+      // a special-day scene is shown on its own date
+      overlay(ctx, clip.day ? sprites(itemsFor(new Date(YEAR, clip.day.slice(0, 2) - 1, +clip.day.slice(2)))) : today, part, f);
     }
   }, 100);
 };

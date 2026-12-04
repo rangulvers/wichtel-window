@@ -46,3 +46,43 @@ size_t nextJpeg(NextByte next, uint8_t *out, size_t cap) {
   }
   return 0;
 }
+
+// A layer file is a list of sprites the firmware lays over every video frame: the presents on the shelf, candle flames,
+// the note from the dashboard. Each sprite: x, y, w, h (uint16, low byte first), flags, parts, r, g, b, then w*h alpha
+// bytes (none if FLAT). parts: bit 0 morning, 1 day, 2 evening, 3 night.
+enum { SPR_ADD = 1, SPR_FLAT = 2, SPR_TWINKLE = 4, SPR_HEAD = 13 };
+struct Sprite {
+  int x, y, w, h;
+  uint8_t flags, parts, r, g, b;
+  const uint8_t *alpha;
+};
+
+// Sprites of buf that belong to this time of day. A cut-off file ends the list early. Returns how many were written to out.
+inline int parseSprites(const uint8_t *buf, size_t len, uint8_t partBit, Sprite *out, int max) {
+  int n = 0;
+  for (size_t p = 0; p + SPR_HEAD <= len;) {
+    const uint8_t *h = buf + p;
+    Sprite s = {h[0] | h[1] << 8, h[2] | h[3] << 8, h[4] | h[5] << 8, h[6] | h[7] << 8, h[8], h[9], h[10], h[11], h[12], h + SPR_HEAD};
+    p += SPR_HEAD + (s.flags & SPR_FLAT ? 0 : (size_t)s.w * s.h);
+    if (p > len) break;
+    if ((s.parts & partBit) && n < max) out[n++] = s;
+  }
+  return n;
+}
+
+// One screen pixel (RGB565, bytes swapped as the display wants them) moved towards the sprite colour, or brightened by it (ADD). a: 0..256.
+inline uint16_t tint(uint16_t px, const Sprite &s, int a) {
+  px = px >> 8 | px << 8;
+  int r = px >> 11, g = px >> 5 & 63, b = px & 31, tr = s.r >> 3, tg = s.g >> 2, tb = s.b >> 3;
+  if (s.flags & SPR_ADD) {
+    r = r + tr * a / 256 > 31 ? 31 : r + tr * a / 256;
+    g = g + tg * a / 256 > 63 ? 63 : g + tg * a / 256;
+    b = b + tb * a / 256 > 31 ? 31 : b + tb * a / 256;
+  } else {
+    r += (tr - r) * a / 256;
+    g += (tg - g) * a / 256;
+    b += (tb - b) * a / 256;
+  }
+  px = r << 11 | g << 5 | b;
+  return px >> 8 | px << 8;
+}

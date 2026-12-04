@@ -33,6 +33,18 @@ int main(int argc, char **argv) {
   pos = 0;
   assert(nextJpeg(next, out, 5) == 0);  // frame larger than the buffer is refused, not overrun
 
+  // a 2x1 evening shadow sprite, a flat all-day one, then a sprite whose data is cut off
+  const uint8_t lay[] = {3, 0, 4, 1, 2, 0, 1, 0, 0, 4, 10, 20, 30, 200, 100,  5, 0, 6, 0, 7, 0, 8, 0, SPR_FLAT, 15, 1, 2, 3,
+                         0, 0, 0, 0, 9, 0, 9, 0, 0, 15, 0, 0, 0, 1, 2};
+  Sprite sp[4];
+  assert(parseSprites(lay, sizeof lay, 4, sp, 4) == 2 && sp[0].x == 3 && sp[0].y == 260 && sp[0].w == 2 && sp[0].alpha[1] == 100 && sp[1].h == 8);
+  assert(parseSprites(lay, sizeof lay, 1, sp, 4) == 1 && sp[0].flags == SPR_FLAT && parseSprites(lay, sizeof lay, 4, sp, 1) == 1);
+  auto swap = [](uint16_t v) { return (uint16_t)(v >> 8 | v << 8); };
+  Sprite black = {0, 0, 1, 1, 0, 15, 0, 0, 0, nullptr}, glow = {0, 0, 1, 1, SPR_ADD, 15, 255, 255, 255, nullptr};
+  assert(tint(swap(0xFFFF), black, 0) == swap(0xFFFF) && tint(swap(0xFFFF), black, 256) == 0);
+  assert(swap(tint(swap(0xFFFF), black, 128)) == (16 << 11 | 32 << 5 | 16));
+  assert(tint(swap(0x8410), glow, 256) == swap(0xFFFF) && tint(0, glow, 0) == 0);  // ADD stops at white
+
   if (argc == 3) {
     FILE *f = fopen(argv[1], "rb");
     assert(f);
