@@ -37,6 +37,7 @@ struct {
   String weather;    // empty = from Heppenheim
   String day;        // "MMDD" to pretend it is that date, empty = today
   String birthdays;  // "MMDD,MMDD": the cake stands on the table on these dates
+  String sick;       // "MMDD": on that date Lumpy stays in bed, clips from /sick
 } cfg;
 WebServer server(80);
 bool serverUp, otaUp, uploaded;
@@ -117,7 +118,6 @@ const char *part() {
 }
 
 String effectiveWeather() { return cfg.weather != "" ? cfg.weather : String(weather); }
-String base() { return "/" + effectiveWeather() + "/" + part(); }
 
 // "MMDD", or "" while the clock is not set.
 String today() {
@@ -126,6 +126,12 @@ String today() {
   if (getLocalTime(&t, 0)) strftime(b, sizeof b, "%m%d", &t);
   return cfg.day != "" ? cfg.day : String(b);
 }
+
+// Sick day: while awake, everything plays from /sick/... (Lumpy in bed). Not if those clips are missing from the card; nights are as always.
+bool sick() {
+  return sickToday(cfg.sick.c_str(), today().c_str()) && strcmp(part(), "night") && SD.exists("/sick/" + effectiveWeather() + "/" + part() + "/idle");
+}
+String base() { return (sick() ? "/sick/" : "/") + effectiveWeather() + "/" + part(); }
 
 // The scene for the next surprise. Picked ahead so the dashboard can show it; picked again if weather or time of day changed.
 // On a special day, one in three comes from /days/MMDD (Santa on the 24th, fireworks on New Year's Eve).
@@ -165,9 +171,9 @@ bool cardPath(const String &path) {
   return path.startsWith("/") && path.indexOf("..") < 0 && (path.endsWith(".mjpeg") || path.endsWith(".lay"));
 }
 
-// Lumpy walks in and waves. False at night, when he is asleep.
+// Lumpy walks in and waves, or sits up in bed and waves on a sick day. False at night, when he is asleep.
 bool wave(const char *why) {
-  String clip = base() + "/event/walk.mjpeg";
+  String clip = base() + (sick() ? "/event/wave.mjpeg" : "/event/walk.mjpeg");
   if (!strcmp(part(), "night") || !SD.exists(clip)) return false;
   requested = clip;
   requestedWhy = why;
@@ -197,21 +203,21 @@ bool setting(const String &k, const String &v) {
   else if (k == "eventMax") cfg.eventMax = constrain(n, 1, 240);
   else if (k == "motion") cfg.motion = n != 0;
   else if (k == "weather") cfg.weather = v == "clear" || v == "cold" || v == "snow" || v == "rain" || v == "wind" ? v : "";
-  else if (k == "day" || k == "birthdays") {
+  else if (k == "day" || k == "birthdays" || k == "sick") {
     for (char c : v)
       if (!isdigit(c) && c != ',') return false;
-    if (k == "day" && v.length() != 0 && v.length() != 4) return false;
+    if (k != "birthdays" && v.length() != 0 && v.length() != 4) return false;
     if (v.length() > 49) return false;
-    (k == "day" ? cfg.day : cfg.birthdays) = v;
+    (k == "day" ? cfg.day : k == "sick" ? cfg.sick : cfg.birthdays) = v;
   }
   else return false;
   return true;
 }
 
 String settingsText(const char *fmt) {
-  char buf[340];
+  char buf[400];
   snprintf(buf, sizeof buf, fmt, cfg.brightDay, cfg.brightNight, cfg.wake, cfg.sleep, cfg.eventMin, cfg.eventMax, cfg.motion, cfg.weather.c_str(),
-           cfg.day.c_str(), cfg.birthdays.c_str());
+           cfg.day.c_str(), cfg.birthdays.c_str(), cfg.sick.c_str());
   return buf;
 }
 
@@ -223,19 +229,19 @@ void handleState() {
                 "\",\"clip\":\"" + nowPlaying + "\",\"next\":\"" + (strcmp(part(), "night") ? upcoming() : String()) +
                 "\",\"nextIn\":" + max(0, (int)(nextEventAt - millis()) / 1000) + ",\"rssi\":" + WiFi.RSSI() +
                 ",\"motionAgo\":" + (motionSeenAt ? (int)((millis() - motionSeenAt) / 1000) : -1) + ",\"day\":\"" + today() +
-                "\",\"sprites\":" + spriteCount + ",\"heap\":" + ESP.getMaxAllocHeap() + ",\"note\":" + (int)SD.exists("/sign.lay") + ",\"cfg\":" +
-                settingsText("{\"brightDay\":%d,\"brightNight\":%d,\"wake\":%d,\"sleep\":%d,\"eventMin\":%d,\"eventMax\":%d,\"motion\":%d,\"weather\":\"%s\",\"day\":\"%s\",\"birthdays\":\"%s\"}") + "}";
+                "\",\"sick\":" + (int)sick() + ",\"sprites\":" + spriteCount + ",\"heap\":" + ESP.getMaxAllocHeap() + ",\"note\":" + (int)SD.exists("/sign.lay") + ",\"cfg\":" +
+                settingsText("{\"brightDay\":%d,\"brightNight\":%d,\"wake\":%d,\"sleep\":%d,\"eventMin\":%d,\"eventMax\":%d,\"motion\":%d,\"weather\":\"%s\",\"day\":\"%s\",\"birthdays\":\"%s\",\"sick\":\"%s\"}") + "}";
   server.send(200, "application/json", json);
 }
 
-// Every scene of the current weather, and today's special ones, for the "Play now" buttons.
+// Every scene of the current weather, and today's special ones, for the "Play now" buttons. On a sick day only the ones in bed.
 void handleClips() {
   String json = "[";
-  String roots[] = {"", "/days/" + today()};
-  for (const String &root : roots)
+  String ill = sick() ? "/sick" : "", roots[] = {ill, ill != "" ? ill : "/days/" + today()};
+  for (int r = 0; r < (roots[0] == roots[1] ? 1 : 2); r++)
    for (const char *p : {"morning", "day", "evening"})
     for (const char *type : {"event", "hide"}) {
-      String dir = root + "/" + effectiveWeather() + "/" + p + "/" + type;
+      String dir = roots[r] + "/" + effectiveWeather() + "/" + p + "/" + type;
       File d = SD.open(dir);
       for (File f = d.openNextFile(); f; f = d.openNextFile()) {
         String name = f.name();
@@ -251,7 +257,7 @@ void handleSet() {
   for (int i = 0; i < server.args(); i++) ok = setting(server.argName(i), server.arg(i)) && ok;
   if (ok) {
     File f = SD.open("/settings.txt", FILE_WRITE);
-    f.print(settingsText("brightDay=%d\nbrightNight=%d\nwake=%d\nsleep=%d\neventMin=%d\neventMax=%d\nmotion=%d\nweather=%s\nday=%s\nbirthdays=%s\n"));
+    f.print(settingsText("brightDay=%d\nbrightNight=%d\nwake=%d\nsleep=%d\neventMin=%d\neventMax=%d\nmotion=%d\nweather=%s\nday=%s\nbirthdays=%s\nsick=%s\n"));
     f.close();
     scheduleEvent();
   }

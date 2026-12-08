@@ -12,6 +12,9 @@ inline const char *daypart(int minuteOfDay, int wake, int sleep) {
   return minuteOfDay < 9 * 60 ? "morning" : minuteOfDay < 16 * 60 ? "day" : "evening";
 }
 
+// The sick day is kept as its date ("MMDD"), so Lumpy is well again the next morning without anyone switching it off.
+inline bool sickToday(const char *sick, const char *today) { return *sick && !strcmp(sick, today); }
+
 // WMO weather code, temperature in C, gusts in km/h -> name of the clip folder
 inline const char *weatherKind(int code, float temp, float gust) {
   if ((code >= 71 && code <= 77) || code == 85 || code == 86) return "snow";

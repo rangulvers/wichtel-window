@@ -15,6 +15,7 @@ const char PAGE[] PROGMEM = R"HTML(<!doctype html>
 <table id="status"></table>
 <h2>Lumpy</h2>
 <button id="wave">Lumpy waves now</button> <a href="/wave" style="color:#c9b98f">page for the home screen</a>
+<p><label><input type="checkbox" id="sick"> Sick today: Lumpy stays in bed (he is well again tomorrow)</label></p>
 <h2>Note in the window</h2>
 <input id="noteText" maxlength="70" placeholder="Danke für den Keks!" style="width:100%;box-sizing:border-box">
 <p><canvas id="paper" width="160" height="100" style="background:#f4ecd6"></canvas></p>
@@ -44,10 +45,10 @@ const $ = id => document.getElementById(id), hhmm = m => String(m / 60 | 0).padS
 const keys = ['brightDay', 'brightNight', 'wake', 'sleep', 'eventMin', 'eventMax', 'motion', 'weather', 'day', 'birthdays'];
 const scene = path => path.split('/').pop().replace('.mjpeg', ''), mmss = t => (t / 60 | 0) + ':' + String(t % 60).padStart(2, 0);
 const note = t => $('note').textContent = t;
-let filled, shownWeather;
+let filled, shownWeather, day;
 async function state() {
   const s = await (await fetch('/state')).json();
-  $('status').innerHTML = [['Time', s.time], ['Time of day', s.part], ['Weather in Heppenheim', s.auto], ['Playing', s.clip], ['Next surprise', s.next ? scene(s.next) + ' in about ' + mmss(s.nextIn) + ' (then waits for the room loop)' : 'none, Lumpy is asleep'],
+  $('status').innerHTML = [['Time', s.time], ['Time of day', s.part + (s.sick ? ', sick in bed' : '')], ['Weather in Heppenheim', s.auto], ['Playing', s.clip], ['Next surprise', s.next ? scene(s.next) + ' in about ' + mmss(s.nextIn) + ' (then waits for the room loop)' : 'none, Lumpy is asleep'],
     ['WiFi signal', s.rssi + ' dBm'], ['Motion last seen', s.motionAgo < 0 ? 'never' : s.motionAgo + ' s ago']]
     .map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
   if (!filled) for (const k of keys) {
@@ -58,9 +59,14 @@ async function state() {
       note((await fetch(`/set?${k}=${encodeURIComponent(val)}`)).ok ? 'Saved.' : 'Not saved.');
     };
   }
+  day = s.day;
+  if (!filled) {
+    $('sick').checked = s.cfg.sick !== '' && s.cfg.sick === s.day;
+    $('sick').onchange = async () => note((await fetch('/set?sick=' + ($('sick').checked ? day : ''))).ok ? ($('sick').checked ? 'Lumpy goes to bed within 10 seconds.' : 'Lumpy is well again.') : 'Not saved.');
+  }
   filled = true;
   $('noteState').textContent = s.note ? 'A note hangs in the window.' : 'No note.';
-  if (s.weather + s.part !== shownWeather) { shownWeather = s.weather + s.part; clips(); }
+  if (s.weather + s.part + s.sick !== shownWeather) { shownWeather = s.weather + s.part + s.sick; clips(); }
 }
 async function clips() {
   const list = await (await fetch('/clips')).json();

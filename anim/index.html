@@ -24,7 +24,7 @@
   &nbsp; <label><input type="checkbox" id="bday"> birthday cake</label></div>
 <div id="clips"></div>
 <script>
-// Gallery without parameters. tools/render.sh uses ?list for the clip list and ?render=weather/time/type/name for the frames.
+// Gallery without parameters. tools/render.sh uses ?list for the clip list and ?render=[sick/]weather/time/type/name for the frames.
 const q = new URLSearchParams(location.search);
 const TAU = Math.PI * 2, FLOOR = 300, S = 0.72;
 const KINDS = ['clear', 'cold', 'snow', 'rain', 'wind'], AWAKE = ['morning', 'day', 'evening'];
@@ -257,6 +257,30 @@ function burst(T, t0, x, y, hue) {
   }
 }
 
+// The sick day: Lumpy in bed under a blanket (up: 0 lying, 1 sitting up), teapot and medicine on the table.
+// Everything here repeats after 10 s, so the scenes join the sickbed loop without a jump.
+const steam = (x, y, T, rise = 60) => {
+  for (let i = 0; i < 3; i++) { const k = (T * 0.3 + i / 3) % 1; g.globalAlpha = 0.45 * (1 - k); dot(x + 5 * Math.sin(TAU * T / 5 + i * 2), y - k * rise, 4 + k * 6); }
+  g.globalAlpha = 1;
+};
+const cup = (x, y) => { g.fillRect(x - 6, y - 12, 13, 13); g.lineWidth = 2.5; g.beginPath(); g.arc(x + 8, y - 6, 4, -Math.PI / 2, Math.PI / 2); g.stroke(); };
+function sickbed(T, e, up, tweak, prop, o, extra) {
+  const p = blend(LYING, SITBED, up);
+  p.lift = 0.8 * Math.sin(TAU * T / 5) * (1 - up);
+  if (tweak) tweak(p);
+  scene(T, e, () => {
+    dot(146, 253, 11, 9); dot(146, 243, 3); line(155, 252, 163, 245, 3.5);  // teapot
+    g.lineWidth = 2.5; g.beginPath(); g.arc(135, 252, 5, Math.PI / 2, Math.PI * 1.5); g.stroke();
+    g.fillRect(124, 249, 7, 13); g.fillRect(126, 245, 3, 4);  // medicine bottle
+    steam(165, 240, T);
+    lumpy(mix(BED[0], 42, up), BED[1], 1, p, prop);  // sits up in the middle of the bed, clear of the tree and the presents
+    g.beginPath(); g.moveTo(mix(34, 46, up), 274);  // blanket, pushed down to his lap when he sits up
+    g.quadraticCurveTo(mix(36, 48, up), 250, mix(54, 60, up), 251 + 0.6 * p.lift);
+    g.lineTo(84, 250); g.quadraticCurveTo(96, 252, 94, 274); g.fill();
+    if (extra) extra();
+  }, o);
+}
+
 // The idle clips must loop without a jump: 10 s long, and everything in them repeats after 10 s.
 const CLIPS = [
   {group: 'Always there', name: 'room', type: 'idle', parts: AWAKE, secs: 10, title: 'Empty room',
@@ -434,6 +458,44 @@ const CLIPS = [
      scene(T, e, () => lumpy(m.x + at * 1.2 * Math.sin(T * 37), FLOOR, 1, m.p));
    }},
 
+  // Sick day (dashboard: "Sick in bed today"): the board plays these from /sick/... instead of everything above.
+  // They start and end on the sickbed loop, not on the empty room.
+  {group: 'Sick in bed', name: 'sickbed', type: 'idle', sick: true, parts: AWAKE, secs: 10, title: 'Sick in bed',
+   text: 'Plays most of a sick day: Lumpy tucked up in bed, tea steaming on the table, now and then a sniffle.',
+   draw: (T, e) => sickbed(T, e, 0, p => { p.head += 0.14 * pulse(6, 6.12, 6.2, 6.6, T) + 0.14 * pulse(6.7, 6.82, 6.9, 7.3, T); })},
+  {group: 'Sick in bed', name: 'sneeze', type: 'event', sick: true, parts: AWAKE, secs: 10, title: 'Sneeze',
+   text: 'He sits up, sneezes twice so hard that the curtain shakes, wipes his nose and sinks back.',
+   draw: (T, e) => {
+     const up = pulse(0.8, 2, 7.8, 9.2, T), hits = [3.3, 5], in_ = Math.max(...hits.map(t => pulse(t - 0.8, t - 0.2, t - 0.05, t, T)));
+     const out = Math.max(...hits.map(t => pulse(t - 0.05, t + 0.05, t + 0.3, t + 0.8, T))), wipe = pulse(6, 6.3, 7.1, 7.4, T);
+     sickbed(T, e, up, p => {
+       p.head += -0.35 * in_ + 0.3 * out; p.lean += -0.12 * in_ + 0.5 * out;
+       p.armA = mix(mix(p.armA, 2.2, Math.max(in_, out)), 2.4 + 0.12 * Math.sin(T * 14), wipe);
+     }, null, {wob: out, wobX: 95}, () => {
+       for (const t of hits) for (let i = 0; i < 9; i++) { const age = T - t; if (age > 0 && age < 0.55) dot(72 + age * 190 * (0.5 + rnd(i + t)), 226 + (rnd(i + 5 + t) - 0.5) * 34 + age * age * 90, 1.7); }
+     });
+   }},
+  {group: 'Sick in bed', name: 'tea', type: 'event', sick: true, parts: AWAKE, secs: 10, title: 'Tea',
+   text: 'He sits up with a steaming cup, blows on it, drinks twice and lies down again.',
+   draw: (T, e) => {
+     const up = pulse(0.8, 2, 7.9, 9.2, T), hold = pulse(2.2, 2.7, 7.3, 7.8, T), sip = pulse(3.4, 3.9, 4.5, 5, T) + pulse(5.6, 6.1, 6.7, 7.2, T);
+     sickbed(T, e, up, p => { p.armA = mix(mix(p.armA, 1.35, hold), 2.45, sip); p.head += -0.22 * sip + 0.1 * hold * (1 - sip); },
+             hold > 0.5 && ((x, y) => { cup(x + 4, y + 2); if (sip < 0.3) steam(x + 4, y - 14, T, 34); }));
+   }},
+  {group: 'Sick in bed', name: 'fever', type: 'event', sick: true, parts: AWAKE, secs: 10, title: 'Thermometer',
+   text: 'He takes his temperature, reads the thermometer, shakes his head and flops back.',
+   draw: (T, e) => {
+     const up = pulse(0.8, 2, 8.2, 9.4, T), mouth = pulse(2.3, 2.8, 5, 5.4, T), read = pulse(5.4, 5.8, 7.6, 8, T), no = pulse(6.5, 6.7, 7.3, 7.5, T);
+     sickbed(T, e, up, p => { p.armA = mix(mix(p.armA, 2.5, mouth), 1.6, read); p.head += 0.22 * read + 0.2 * no * Math.sin(T * 13); p.lean += 0.03 * mouth * Math.sin(T * 2); },
+             T > 2.6 && T < 7.8 && ((x, y) => T < 5.3 ? (line(x - 4, y + 2, x + 18, y - 9, 3), dot(x + 19, y - 10, 3.5)) : (line(x, y + 4, x, y - 22, 3), dot(x, y - 24, 3.5))));
+   }},
+  {group: 'Sick in bed', name: 'wave', type: 'event', sick: true, parts: AWAKE, secs: 10, title: 'Wave from bed',
+   text: 'Plays for "Lumpy waves now" and a new note on a sick day: he sits up and waves weakly at the window.',
+   draw: (T, e) => {
+     const up = pulse(0.8, 2, 7.2, 8.6, T), k = pulse(3, 3.4, 5.8, 6.2, T);
+     sickbed(T, e, up, p => { p.armA = mix(p.armA, 2.6 + 0.3 * Math.sin(T * 8), k); p.head += 0.08 * k * Math.sin(T * 4); });
+   }},
+
   // day: only on that date (MMDD); the board takes one surprise in three from these.
   {group: 'Special days', name: 'santa', type: 'event', day: '1224', parts: ['evening'], secs: 10, title: '24 December: Santa',
    text: 'A huge shadow with a sack passes right behind the curtain, stops, looks around and goes on.',
@@ -528,7 +590,7 @@ const blank = Object.assign(document.createElement('canvas'), {width: 240, heigh
 function draw(clip, T, e) {
   clip.draw(T, e);
   const k = 1 - pulse(0, 0.8, frames(clip) / 10 - 0.8, frames(clip) / 10, T);
-  if (clip.type === 'idle' || k <= 0) return;
+  if (clip.type === 'idle' || clip.sick || k <= 0) return;
   const main = ctx;
   ctx = blank; scene(T, e); ctx = main;
   ctx.globalAlpha = k; ctx.drawImage(blank.canvas, 0, 0); ctx.globalAlpha = 1;
@@ -538,7 +600,7 @@ onload = () => {
   const out = () => document.body.appendChild(document.createElement('pre'));
   if (q.has('list')) {
     out().textContent = '\n' + CLIPS.flatMap(c => (c.kinds || KINDS).flatMap(kind => c.parts.map(part =>
-      `CLIP ${c.day ? `days/${c.day}/` : ''}${kind}/${part}/${c.type}/${c.name} ${frames(c)}`))).join('\n') + '\n';
+      `CLIP ${c.sick ? 'sick/' : ''}${c.day ? `days/${c.day}/` : ''}${kind}/${part}/${c.type}/${c.name} ${frames(c)}`))).join('\n') + '\n';
     return;
   }
   if (q.has('layers')) {  // one file per day from the first Advent to 6 January, and the birthday cake

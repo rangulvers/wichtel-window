@@ -15,6 +15,8 @@ int main(int argc, char **argv) {
   assert(is(part(15 * 60 + 59), "day") && is(part(16 * 60), "evening") && is(part(21 * 60), "night") && is(part(0), "night"));
   assert(is(daypart(7 * 60, 8 * 60, 19 * 60), "night") && is(daypart(19 * 60, 8 * 60, 19 * 60), "night") && is(daypart(10 * 60, 9 * 60 + 30, 21 * 60), "day"));
 
+  assert(sickToday("1208", "1208") && !sickToday("1208", "1209") && !sickToday("", "") && !sickToday("", "1208"));
+
   assert(is(weatherKind(73, -2, 50), "snow") && is(weatherKind(61, 5, 50), "rain") && is(weatherKind(3, -5, 45), "wind"));
   assert(is(weatherKind(3, 0, 10), "cold") && is(weatherKind(0, 4.7, 6), "clear"));
   const char *reply = R"({"current_units":{"temperature_2m":"C","weather_code":"wmo code","wind_gusts_10m":"km/h"},)"
