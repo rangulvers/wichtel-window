@@ -16,6 +16,7 @@ const char PAGE[] PROGMEM = R"HTML(<!doctype html>
 <h2>Lumpy</h2>
 <button id="wave">Lumpy waves now</button> <a href="/wave" style="color:#c9b98f">page for the home screen</a>
 <p><label><input type="checkbox" id="sick"> Sick today: Lumpy stays in bed (he is well again tomorrow)</label></p>
+<p><label><input type="checkbox" id="off"> Lumpy is away: screen off until this is unticked</label></p>
 <h2>Note in the window</h2>
 <input id="noteText" maxlength="70" placeholder="Danke für den Keks!" style="width:100%;box-sizing:border-box">
 <p><canvas id="paper" width="160" height="100" style="background:#f4ecd6"></canvas></p>
@@ -42,7 +43,7 @@ const char PAGE[] PROGMEM = R"HTML(<!doctype html>
 <p><a href="/log" style="color:#c9b98f">Download the full log (CSV)</a></p>
 <script>
 const $ = id => document.getElementById(id), hhmm = m => String(m / 60 | 0).padStart(2, 0) + ':' + String(m % 60).padStart(2, 0);
-const keys = ['brightDay', 'brightNight', 'wake', 'sleep', 'eventMin', 'eventMax', 'motion', 'weather', 'day', 'birthdays'];
+const keys = ['brightDay', 'brightNight', 'wake', 'sleep', 'eventMin', 'eventMax', 'motion', 'weather', 'day', 'birthdays', 'off'];
 const scene = path => path.split('/').pop().replace('.mjpeg', ''), mmss = t => (t / 60 | 0) + ':' + String(t % 60).padStart(2, 0);
 const note = t => $('note').textContent = t;
 let filled, shownWeather, day;

@@ -34,6 +34,7 @@ const char *weather = "clear";  // as fetched; effectiveWeather() applies the da
 struct {
   int brightDay = 255, brightNight = 40, wake = 6 * 60 + 30, sleep = 21 * 60, eventMin = 3, eventMax = 15;
   bool motion = true;
+  bool off = false;  // away: screen dark, no surprises, until switched back on
   String weather;    // empty = from Heppenheim
   String day;        // "MMDD" to pretend it is that date, empty = today
   String birthdays;  // "MMDD,MMDD": the cake stands on the table on these dates
@@ -202,6 +203,7 @@ bool setting(const String &k, const String &v) {
   else if (k == "eventMin") cfg.eventMin = constrain(n, 1, 120);
   else if (k == "eventMax") cfg.eventMax = constrain(n, 1, 240);
   else if (k == "motion") cfg.motion = n != 0;
+  else if (k == "off") cfg.off = n != 0;
   else if (k == "weather") cfg.weather = v == "clear" || v == "cold" || v == "snow" || v == "rain" || v == "wind" ? v : "";
   else if (k == "day" || k == "birthdays" || k == "sick") {
     for (char c : v)
@@ -217,7 +219,7 @@ bool setting(const String &k, const String &v) {
 String settingsText(const char *fmt) {
   char buf[400];
   snprintf(buf, sizeof buf, fmt, cfg.brightDay, cfg.brightNight, cfg.wake, cfg.sleep, cfg.eventMin, cfg.eventMax, cfg.motion, cfg.weather.c_str(),
-           cfg.day.c_str(), cfg.birthdays.c_str(), cfg.sick.c_str());
+           cfg.day.c_str(), cfg.birthdays.c_str(), cfg.sick.c_str(), cfg.off);
   return buf;
 }
 
@@ -230,7 +232,7 @@ void handleState() {
                 "\",\"nextIn\":" + max(0, (int)(nextEventAt - millis()) / 1000) + ",\"rssi\":" + WiFi.RSSI() +
                 ",\"motionAgo\":" + (motionSeenAt ? (int)((millis() - motionSeenAt) / 1000) : -1) + ",\"day\":\"" + today() +
                 "\",\"sick\":" + (int)sick() + ",\"sprites\":" + spriteCount + ",\"heap\":" + ESP.getMaxAllocHeap() + ",\"note\":" + (int)SD.exists("/sign.lay") + ",\"cfg\":" +
-                settingsText("{\"brightDay\":%d,\"brightNight\":%d,\"wake\":%d,\"sleep\":%d,\"eventMin\":%d,\"eventMax\":%d,\"motion\":%d,\"weather\":\"%s\",\"day\":\"%s\",\"birthdays\":\"%s\",\"sick\":\"%s\"}") + "}";
+                settingsText("{\"brightDay\":%d,\"brightNight\":%d,\"wake\":%d,\"sleep\":%d,\"eventMin\":%d,\"eventMax\":%d,\"motion\":%d,\"weather\":\"%s\",\"day\":\"%s\",\"birthdays\":\"%s\",\"sick\":\"%s\",\"off\":%d}") + "}";
   server.send(200, "application/json", json);
 }
 
@@ -257,7 +259,7 @@ void handleSet() {
   for (int i = 0; i < server.args(); i++) ok = setting(server.argName(i), server.arg(i)) && ok;
   if (ok) {
     File f = SD.open("/settings.txt", FILE_WRITE);
-    f.print(settingsText("brightDay=%d\nbrightNight=%d\nwake=%d\nsleep=%d\neventMin=%d\neventMax=%d\nmotion=%d\nweather=%s\nday=%s\nbirthdays=%s\nsick=%s\n"));
+    f.print(settingsText("brightDay=%d\nbrightNight=%d\nwake=%d\nsleep=%d\neventMin=%d\neventMax=%d\nmotion=%d\nweather=%s\nday=%s\nbirthdays=%s\nsick=%s\noff=%d\n"));
     f.close();
     scheduleEvent();
   }
@@ -413,9 +415,9 @@ const char *play(const String &path, bool up, bool idle) {
       layersDirty = true;
       loadLayers(path);
     }
-    fadeTo(up ? cfg.brightDay : cfg.brightNight);
+    fadeTo(cfg.off ? 0 : up ? cfg.brightDay : cfg.brightNight);
     housekeeping();
-    if (idle && up && !surprise) surprise = dueSurprise();
+    if (idle && up && !cfg.off && !surprise) surprise = dueSurprise();
     if (idle && (requested != "" || (surprise && !strcmp(surprise, "hide")))) break;
     // shortcut: no frame skipping, so a slow board plays slower than real time; lower fps in convert.sh and FRAME_MS if serial shows under 10 fps
     due += FRAME_MS;
